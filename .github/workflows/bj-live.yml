@@ -1,4 +1,5 @@
 name: Update Live-BJ
+
 on:
   schedule:
     # 北京时间每天 07:15、13:15、23:15 自动质检并更新（错开晚高峰 503 满载时段）
@@ -21,6 +22,9 @@ jobs:
     timeout-minutes: 15
     env:
       TZ: Asia/Shanghai
+      PRIVATE_REPO: 'myysc/itiptv'
+      PRIVATE_BRANCH: 'main'
+      PRIVATE_SUBDIR: 'bj-iptv'
 
     steps:
       - name: Checkout repository
@@ -44,6 +48,28 @@ jobs:
           fi
           command -v ffprobe >/dev/null 2>&1 && ffprobe -version | head -n 1 || true
 
+      # ========== 从私库复制 bj-iptv 目录全部文件 ==========
+      - name: 从私库复制 bj-iptv 目录全部文件 📦
+        run: |
+          set -e
+          echo "开始克隆私有仓库 ${PRIVATE_REPO} (branch: ${PRIVATE_BRANCH}) ..."
+          git clone --depth 1 --branch "${PRIVATE_BRANCH}" \
+            "https://x-access-token:${{ secrets.PRIVATE_REPO_TOKEN }}@github.com/${PRIVATE_REPO}.git" \
+            /tmp/private-repo
+
+          BASE="/tmp/private-repo/${PRIVATE_SUBDIR}"
+          echo "私库子目录 ${PRIVATE_SUBDIR} 内容:"
+          ls -la "${BASE}" || { echo "错误: 私库中不存在目录 ${PRIVATE_SUBDIR}"; exit 1; }
+
+          echo "复制目录 ${PRIVATE_SUBDIR} -> 工作区 bj-iptv ..."
+          mkdir -p "${{ github.workspace }}/bj-iptv"
+          cp -r "${BASE}/." "${{ github.workspace }}/bj-iptv/"
+          echo "工作区 bj-iptv 内容:"
+          ls -la "${{ github.workspace }}/bj-iptv"
+
+          rm -rf /tmp/private-repo
+          echo "私库 ${PRIVATE_SUBDIR} 全部文件已复制到工作目录 bj-iptv"
+
       - name: Probe operator streams (ffprobe resolution/fps + PCR bitrate + speed)
         env:
           RUNNER_TARGET: ${{ vars.IPTV_RUNNER || 'ubuntu-latest' }}
@@ -60,18 +86,116 @@ jobs:
           # shellcheck disable=SC2086
           "$PY_BIN" update_live.py --sync-migu --min-ratio "$MIN_RATIO" $EXTRA_ARGS
 
-      - name: Commit and push if updated
+      # ========== 推送所有成功结果到私库 bj-iptv 目录 ==========
+      - name: 推送结果到私库 🚀
         run: |
-          if [ -z "$(git status --porcelain bj-iptv)" ]; then
-            echo "No changes to commit."
+          set -e
+          echo "开始推送到私有仓库 ${PRIVATE_REPO}/${PRIVATE_SUBDIR} (branch: ${PRIVATE_BRANCH}) ..."
+
+          git clone --depth 1 --branch "${PRIVATE_BRANCH}" \
+            "https://x-access-token:${{ secrets.PRIVATE_REPO_TOKEN }}@github.com/${PRIVATE_REPO}.git" \
+            /tmp/push-repo
+
+          cd /tmp/push-repo
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          # 所有操作都在 bj-iptv 子目录下进行
+          mkdir -p "${PRIVATE_SUBDIR}"
+          cd "${PRIVATE_SUBDIR}"
+
+          # 需要保持"完全一致"的目录/文件：先删干净再复制
+          CLEAN_ITEMS="."
+          # 需要复制的目录（全部成功结果，不含 py 保留原样）
+          COPY_ITEMS="."
+
+          # 第一步：清空私库中需要完全一致的目录，避免残留旧文件
+          for item in $CLEAN_ITEMS; do
+            if [ "$item" = "." ]; then
+              echo "清空私库旧目录: ${PRIVATE_SUBDIR}/ 下除 .py 外的旧文件"
+              find . -maxdepth 1 -type f ! -name "*.py" -delete
+              find . -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+            elif [ -d "$item" ]; then
+              echo "清空私库旧目录: ${PRIVATE_SUBDIR}/$item"
+              rm -rf "$item"
+            fi
+          done
+
+          # 第二步：复制最新内容进私库（不含 py，py 保留原样）
+          for item in $COPY_ITEMS; do
+            if [ "$item" = "." ]; then
+              # 复制工作区 bj-iptv 下所有非 .py 文件/目录
+              (cd "${{ github.workspace }}/bj-iptv" && find . -mindepth 1 -maxdepth 1 ! -name "*.py" -exec cp -r {} "/tmp/push-repo/${PRIVATE_SUBDIR}/" \;)
+              echo "已复制全部成功结果 -> ${PRIVATE_SUBDIR}/"
+            else
+              SRC="${{ github.workspace }}/bj-iptv/$item"
+              if [ -e "$SRC" ]; then
+                cp -r "$SRC" "$item"
+                echo "已复制 $item -> ${PRIVATE_SUBDIR}/$item"
+              else
+                echo "警告: $item 不存在，跳过"
+              fi
+            fi
+          done
+
+          # 回到仓库根目录再 add，保证路径相对仓库根
+          cd /tmp/push-repo
+          git add "${PRIVATE_SUBDIR}/"
+
+          if git diff --cached --quiet; then
+            echo "${PRIVATE_SUBDIR} 目录没有变更需要提交"
+            cd /
+            rm -rf /tmp/push-repo
             exit 0
           fi
+
+          git commit -m "自动更新 ${PRIVATE_SUBDIR} 目录 - $(date '+%Y-%m-%d %H:%M:%S')"
+
+          # 浅克隆下 rebase 可能因历史不足失败，先补全历史
+          git fetch --unshallow origin "${PRIVATE_BRANCH}" || true
+
+          if ! git pull --rebase origin "${PRIVATE_BRANCH}"; then
+            echo "错误: git pull --rebase 失败，可能有冲突，终止推送"
+            cd /
+            rm -rf /tmp/push-repo
+            exit 1
+          fi
+
+          if ! git push origin "${PRIVATE_BRANCH}"; then
+            echo "错误: git push 失败"
+            cd /
+            rm -rf /tmp/push-repo
+            exit 1
+          fi
+
+          echo "结果已成功推送到私库 ${PRIVATE_SUBDIR} 目录"
+          cd /
+          rm -rf /tmp/push-repo
+
+      # ========== 本仓库只推送指定 6 个文件到 bj-iptv 目录 ==========
+      - name: 推送指定文件到本仓库 bj-iptv 目录
+        run: |
+          set -e
+          if [ -z "$(git status --porcelain bj-iptv)" ]; then
+            echo "No changes to commit in current repo."
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bj-iptv/live.m3u bj-iptv/live.txt bj-iptv/udpxy-public.m3u bj-iptv/udpxy-public.txt bj-iptv/STATUS.md bj-iptv/migu_channels.txt bj-iptv/multicast.m3u bj-iptv/multicast.txt bj-iptv/udpxy.m3u bj-iptv/udpxy.txt bj-iptv/multicast-alt.m3u bj-iptv/multicast-alt.txt
+
+          for f in udpxy.m3u udpxy.txt multicast.txt multicast.m3u multicast-alt.m3u multicast-alt.txt; do
+            if [ -f "bj-iptv/$f" ]; then
+              git add "bj-iptv/$f"
+            else
+              echo "警告: bj-iptv/$f 不存在，跳过"
+            fi
+          done
+
           if git diff --cached --quiet; then
             echo "No staged changes to commit."
             exit 0
           fi
+
           git commit -m "chore: auto-update verified operator playlists ($(date '+%Y-%m-%d %H:%M CST'))"
           git push
