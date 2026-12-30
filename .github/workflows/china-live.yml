@@ -24,7 +24,7 @@ jobs:
       PRIVATE_REPO: 'myysc/itiptv'
       PRIVATE_BRANCH: 'main'
       PRIVATE_SUBDIR: 'china-iptv'
-      PUSH_SUBDIR: 'bj-iptv'
+      PUSH_SUBDIR: 'china-iptv'
 
     steps:
       - name: Checkout repository
@@ -70,7 +70,7 @@ jobs:
         run: |
           python3 cloud_probe.py --sync-migu --min-ratio 0.30
 
-      # ========== 推送所有成功结果到私库 bj-iptv 目录 ==========
+      # ========== 推送所有成功结果到私库 china-iptv 目录 ==========
       - name: 推送结果到私库 🚀
         run: |
           set -e
