@@ -21,6 +21,10 @@ jobs:
     timeout-minutes: 20
     env:
       TZ: Asia/Shanghai
+      PRIVATE_REPO: 'myysc/itiptv'
+      PRIVATE_BRANCH: 'main'
+      PRIVATE_SUBDIR: 'china-iptv'
+      PUSH_SUBDIR: 'bj-iptv'
 
     steps:
       - name: Checkout repository
@@ -39,24 +43,119 @@ jobs:
           fi
           ffprobe -version | head -n 1
 
+      # ========== 从私库复制 china-iptv 目录全部文件 ==========
+      - name: 从私库复制 china-iptv 目录全部文件 📦
+        run: |
+          set -e
+          echo "开始克隆私有仓库 ${PRIVATE_REPO} (branch: ${PRIVATE_BRANCH}) ..."
+          git clone --depth 1 --branch "${PRIVATE_BRANCH}" \
+            "https://x-access-token:${{ secrets.PRIVATE_REPO_TOKEN }}@github.com/${PRIVATE_REPO}.git" \
+            /tmp/private-repo
+
+          BASE="/tmp/private-repo/${PRIVATE_SUBDIR}"
+          echo "私库子目录 ${PRIVATE_SUBDIR} 内容:"
+          ls -la "${BASE}" || { echo "错误: 私库中不存在目录 ${PRIVATE_SUBDIR}"; exit 1; }
+
+          echo "复制目录 ${PRIVATE_SUBDIR} -> 工作区 china-iptv ..."
+          mkdir -p "${{ github.workspace }}/china-iptv"
+          cp -r "${BASE}/." "${{ github.workspace }}/china-iptv/"
+          echo "工作区 china-iptv 内容:"
+          ls -la "${{ github.workspace }}/china-iptv"
+
+          rm -rf /tmp/private-repo
+          echo "私库 ${PRIVATE_SUBDIR} 全部文件已复制到工作目录 china-iptv"
+
       - name: Run 3-ISP cloud pre-screening (produce pool.json + 4 playlists + STATUS.md)
         working-directory: china-iptv
         run: |
           python3 cloud_probe.py --sync-migu --min-ratio 0.30
 
-      - name: Commit and push updated pool & playlists
-        working-directory: china-iptv
+      # ========== 推送所有成功结果到私库 bj-iptv 目录 ==========
+      - name: 推送结果到私库 🚀
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "No changes to commit."
+          set -e
+          echo "开始推送到私有仓库 ${PRIVATE_REPO}/${PUSH_SUBDIR} (branch: ${PRIVATE_BRANCH}) ..."
+
+          git clone --depth 1 --branch "${PRIVATE_BRANCH}" \
+            "https://x-access-token:${{ secrets.PRIVATE_REPO_TOKEN }}@github.com/${PRIVATE_REPO}.git" \
+            /tmp/push-repo
+
+          cd /tmp/push-repo
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          mkdir -p "${PUSH_SUBDIR}"
+          cd "${PUSH_SUBDIR}"
+
+          # 成功结果文件清单（不含 py，py 保留原样）
+          COPY_FILES="pool.json live.m3u live.txt live-telecom.m3u live-telecom.txt live-unicom.m3u live-unicom.txt live-mobile.m3u live-mobile.txt STATUS.md migu_channels.txt"
+
+          for f in $COPY_FILES; do
+            SRC="${{ github.workspace }}/china-iptv/$f"
+            if [ -f "$SRC" ]; then
+              cp "$SRC" "./$f"
+              echo "已复制 $f -> ${PUSH_SUBDIR}/$f"
+            else
+              echo "警告: $f 不存在，跳过"
+            fi
+          done
+
+          cd /tmp/push-repo
+          git add "${PUSH_SUBDIR}/"
+
+          if git diff --cached --quiet; then
+            echo "${PUSH_SUBDIR} 目录没有变更需要提交"
+            cd /
+            rm -rf /tmp/push-repo
             exit 0
           fi
+
+          git commit -m "自动更新 ${PUSH_SUBDIR} 目录 - $(date '+%Y-%m-%d %H:%M:%S')"
+
+          git fetch --unshallow origin "${PRIVATE_BRANCH}" || true
+
+          if ! git pull --rebase origin "${PRIVATE_BRANCH}"; then
+            echo "错误: git pull --rebase 失败，可能有冲突，终止推送"
+            cd /
+            rm -rf /tmp/push-repo
+            exit 1
+          fi
+
+          if ! git push origin "${PRIVATE_BRANCH}"; then
+            echo "错误: git push 失败"
+            cd /
+            rm -rf /tmp/push-repo
+            exit 1
+          fi
+
+          echo "结果已成功推送到私库 ${PUSH_SUBDIR} 目录"
+          cd /
+          rm -rf /tmp/push-repo
+
+      # ========== 本仓库只推送指定 2 个文件到 china-iptv 目录 ==========
+      - name: 推送指定文件到本仓库 china-iptv 目录
+        run: |
+          set -e
+          if [ -z "$(git status --porcelain china-iptv)" ]; then
+            echo "No changes to commit in current repo."
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pool.json live.m3u live.txt live-telecom.m3u live-telecom.txt live-unicom.m3u live-unicom.txt live-mobile.m3u live-mobile.txt STATUS.md migu_channels.txt
+
+          for f in live-telecom.txt live-telecom.m3u; do
+            if [ -f "china-iptv/$f" ]; then
+              git add "china-iptv/$f"
+            else
+              echo "警告: china-iptv/$f 不存在，跳过"
+            fi
+          done
+
           if git diff --cached --quiet; then
             echo "No staged changes to commit."
             exit 0
           fi
-          git commit -m "chore: update 3-ISP pool.json & playlists ($(date '+%Y-%m-%d %H:%M CST'))"
+
+          git commit -m "chore: auto-update china-IPTV telecom playlists ($(date '+%Y-%m-%d %H:%M CST'))"
           git push
