@@ -1,7 +1,0 @@
-# 酒店IPTV源地址列表
-https://raw.githubusercontent.com/adminouyang/jy/main/Hotel/IPTV.txt
-https://raw.githubusercontent.com/wgq11/iptv/main/result.txt
-https://raw.githubusercontent.com/kakaxi-1/zubo/main/itvlist.txt
-https://raw.githubusercontent.com/q1017673817/iptvz/main/iptv.txt
-https://raw.githubusercontent.com/ssili126/ds/main/itvlist.txt
-https://raw.githubusercontent.com/alantang1977/alan/main/Hotel/IPTV.txt
