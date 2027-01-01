@@ -127,7 +127,7 @@ jobs:
             exit 1
           fi
 
-      # ========== 7. 推送结果到私库 jdalan 目录 ==========
+      # ========== 7. 推送结果到私库 jdalan 目录（仅 Hotel 目录） ==========
       - name: 推送结果到私库 jdalan 目录 🚀
         run: |
           set -e
@@ -149,13 +149,17 @@ jobs:
           find . -maxdepth 1 -type f ! -name "README.md" ! -name "*.py" -delete
           find . -mindepth 1 -maxdepth 1 -type d ! -name "py" ! -name "data" -exec rm -rf {} +
 
-          # 第二步：复制工作区全部结果到私库 jdalan/
-          # 排除 .git、py、data、README.md（保留私库自有内容）
+          # 第二步：只复制工作区 Hotel 目录的所有结果到私库 jdalan/
           SRC_WS="${{ github.workspace }}"
-          echo "复制工作区产物（排除 .git、py、data、README.md）-> ${PRIVATE_SUBDIR}/"
-          (cd "${SRC_WS}" && find . -mindepth 1 -maxdepth 1 \
-              ! -name ".git" ! -name "py" ! -name "data" ! -name "README.md" \
-              -exec cp -r {} "/tmp/push-repo/${PRIVATE_SUBDIR}/" \;)
+          if [ ! -d "${SRC_WS}/Hotel" ]; then
+            echo "错误: 工作区中不存在 Hotel 目录，无法推送"
+            cd /
+            rm -rf /tmp/push-repo
+            exit 1
+          fi
+
+          echo "复制工作区 Hotel 目录 -> ${PRIVATE_SUBDIR}/Hotel"
+          cp -r "${SRC_WS}/Hotel" "/tmp/push-repo/${PRIVATE_SUBDIR}/"
 
           echo "私库 ${PRIVATE_SUBDIR} 当前内容:"
           ls -la /tmp/push-repo/${PRIVATE_SUBDIR}
