@@ -1,0 +1,166 @@
+name: JDalan-Hotel IP
+
+on:
+  # 每天 UTC 02:00（北京时间 10:00）运行一次
+  schedule:
+    - cron: '0 2 * * *'
+  # 允许手动触发
+  workflow_dispatch:
+
+# 关键：同一时间只允许一个实例运行，避免并发冲突
+concurrency:
+  group: hotel-ip-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ============================================================
+  # Job 1: 更新 Hotel_ips.txt
+  # ============================================================
+  update-ips:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies (Step 1)
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Run jdips.py (生成 Hotel_ips.txt)
+        run: |
+          if [ -f py/jdips.py ]; then
+            python py/jdips.py
+          else
+            echo "⚠️ jdips.py 不存在，跳过"
+          fi
+
+      - name: Check output (Step 1)
+        run: |
+          mkdir -p Hotel/ip/ip
+          ls -la Hotel/ip/ip/ || true
+          echo "--- 文件内容预览 ---"
+          head -n 20 Hotel/ip/ip/Hotel_ips.txt || true
+          echo "--- 总行数 ---"
+          wc -l Hotel/ip/ip/Hotel_ips.txt || true
+
+      - name: Commit step 1 output
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add Hotel/ip/ip/Hotel_ips.txt 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "没有变化，跳过提交"
+          else
+            git commit -m "chore: update Hotel_ips.txt ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
+            git pull --rebase origin main || true
+            git push origin main || true
+          fi
+
+  # ============================================================
+  # Job 2: 扫描 IP 地址
+  # 依赖 Job 1 完成
+  # ============================================================
+  scan-ip:
+    needs: update-ips
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (拉取 Job 1 的提交)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies (Step 2)
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Create directories
+        run: mkdir -p Hotel/ip/ip
+
+      - name: 运行 hotel_IP_Scanner.py
+        run: |
+          if [ -f py/IP_Scanner.py ]; then
+            python py/IP_Scanner.py
+          else
+            echo "❌ hotel_IP_Scanner.py 不存在"
+            exit 1
+          fi
+
+      - name: Commit and push step 2 output
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git pull origin main -X ours --no-edit || true
+          if [ -n "$(git status --porcelain Hotel/ip/*.txt 2>/dev/null)" ]; then
+            git add Hotel/ip/*.txt
+            git commit -m "扫描更新 hotel IP $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') (北京时间)"
+            git push origin main || true
+          else
+            echo "没有发现文件变化，跳过提交"
+          fi
+
+  # ============================================================
+  # Job 3: 检测 0.5 版 + 生成频道文件
+  # 依赖 Job 2 完成
+  # ============================================================
+  detect-05:
+    needs: scan-ip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (拉取 Job 2 的提交)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies (Step 3)
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests eventlet python-dotenv
+
+      - name: 运行 hotel_ip_detect_05.py
+        run: |
+          if [ -f py/hotel_ip_05.py ]; then
+            python py/hotel_ip_05.py
+          else
+            echo "❌ hotel_ip_05.py 不存在"
+            exit 1
+          fi
+
+      - name: 提交更新 (Step 3)
+        run: |
+          cd $GITHUB_WORKSPACE
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add .
+          BEIJING_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')
+          if git diff --cached --quiet; then
+            echo "没有变化，跳过提交"
+          else
+            git commit -m "更新酒店源ip(北京时间: $BEIJING_TIME)，增加频道链接可用性检查，处理UDP/RTP链接"
+            git pull --rebase origin main || true
+            git push origin main || true
+          fi
