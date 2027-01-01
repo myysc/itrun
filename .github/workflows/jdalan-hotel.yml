@@ -16,24 +16,37 @@ permissions:
   contents: write
 
 jobs:
-  # ============================================================
-  # Job 0: 从私库 myysc/itiptv 复制 jdalan/data 与 jdalan/py 到本仓库工作区
-  # 后续三个 Job 依赖本 Job 的产物（通过本仓库提交传递）
-  # ============================================================
-  sync-private-to-workspace:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 90
+
     env:
       PRIVATE_REPO: 'myysc/itiptv'
       PRIVATE_BRANCH: 'main'
       PRIVATE_SUBDIR: 'jdalan'
+      TZ: Asia/Shanghai
+
     steps:
-      - name: Checkout repository
+      # ========== 1. 检出当前仓库 ==========
+      - name: 检出当前仓库 📥
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: main
 
+      # ========== 2. Python 环境 ==========
+      - name: 设置Python环境 🐍
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # ========== 3. 安装依赖 ==========
+      - name: 安装依赖 📦
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests eventlet python-dotenv
+
+      # ========== 4. 从私库复制 jdalan/data 与 jdalan/py ==========
       - name: 从私库复制 jdalan/data 与 jdalan/py 目录 📦
         run: |
           set -e
@@ -43,82 +56,44 @@ jobs:
             /tmp/private-repo
 
           BASE="/tmp/private-repo/${PRIVATE_SUBDIR}"
+          if [ ! -d "${BASE}" ]; then
+            echo "错误: 私库中不存在目录 ${PRIVATE_SUBDIR}"
+            exit 1
+          fi
+
           echo "私库子目录 ${PRIVATE_SUBDIR} 内容:"
-          ls -la "${BASE}" || { echo "错误: 私库中不存在目录 ${PRIVATE_SUBDIR}"; exit 1; }
+          ls -la "${BASE}"
+
+          # 校验目标目录存在
+          for d in data py; do
+            if [ ! -d "${BASE}/${d}" ]; then
+              echo "错误: 私库中不存在 ${PRIVATE_SUBDIR}/${d} 目录"
+              exit 1
+            fi
+          done
 
           # 复制 jdalan/data -> 工作区 data
-          if [ -d "${BASE}/data" ]; then
-            echo "复制目录 ${PRIVATE_SUBDIR}/data -> 工作区 data ..."
-            mkdir -p "${{ github.workspace }}/data"
-            cp -r "${BASE}/data/." "${{ github.workspace }}/data/"
-            echo "工作区 data 内容:"
-            ls -la "${{ github.workspace }}/data"
-          else
-            echo "警告: 私库中不存在目录 ${PRIVATE_SUBDIR}/data，跳过"
-          fi
+          echo "复制 ${PRIVATE_SUBDIR}/data -> 工作区 data ..."
+          mkdir -p "${{ github.workspace }}/data"
+          cp -r "${BASE}/data/." "${{ github.workspace }}/data/"
 
           # 复制 jdalan/py -> 工作区 py
-          if [ -d "${BASE}/py" ]; then
-            echo "复制目录 ${PRIVATE_SUBDIR}/py -> 工作区 py ..."
-            mkdir -p "${{ github.workspace }}/py"
-            cp -r "${BASE}/py/." "${{ github.workspace }}/py/"
-            echo "工作区 py 内容:"
-            ls -la "${{ github.workspace }}/py"
-          else
-            echo "警告: 私库中不存在目录 ${PRIVATE_SUBDIR}/py，跳过"
-          fi
-
-          # 复制 README.md（如私库 jdalan 下有，一并同步到工作区）
-          if [ -f "${BASE}/README.md" ]; then
-            cp "${BASE}/README.md" "${{ github.workspace }}/README.md"
-            echo "已复制 ${PRIVATE_SUBDIR}/README.md -> 工作区 README.md"
-          fi
-
-          # 确保产物目录存在
-          mkdir -p "${{ github.workspace }}/Hotel/ip/ip"
+          echo "复制 ${PRIVATE_SUBDIR}/py -> 工作区 py ..."
+          mkdir -p "${{ github.workspace }}/py"
+          cp -r "${BASE}/py/." "${{ github.workspace }}/py/"
 
           rm -rf /tmp/private-repo
-          echo "私库 ${PRIVATE_SUBDIR} 的 data / py (及 README.md) 已复制到工作目录"
+          echo "私库 ${PRIVATE_SUBDIR} 的 data / py 已复制到工作目录"
+          ls -la "${{ github.workspace }}/py" || true
 
-      - name: Commit 同步结果（供后续 Job checkout 拉取）
+      # ========== 5. 创建必要目录 ==========
+      - name: 创建必要目录 🗂️
         run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add py data README.md Hotel 2>/dev/null || true
-          if git diff --cached --quiet; then
-            echo "没有变化，跳过提交"
-          else
-            git commit -m "chore: sync jdalan data/py runtime files from private repo ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
-            git pull --rebase origin main || true
-            git push origin main || true
-          fi
+          mkdir -p "${{ github.workspace }}/Hotel/ip/ip"
+          echo "必要目录已创建"
 
-  # ============================================================
-  # Job 1: 更新 Hotel_ips.txt
-  # 依赖 Job 0 完成
-  # ============================================================
-  update-ips:
-    needs: sync-private-to-workspace
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository (拉取 Job 0 的提交)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: main
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies (Step 1)
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests
-
-      - name: Run jdips.py (生成 Hotel_ips.txt)
+      # ========== 6. 按原顺序逐个执行脚本 ==========
+      - name: 执行 jdips.py[生成 Hotel_ips.txt] 🛰
         run: |
           if [ -f py/jdips.py ]; then
             python py/jdips.py
@@ -126,104 +101,24 @@ jobs:
             echo "⚠️ jdips.py 不存在，跳过"
           fi
 
-      - name: Check output (Step 1)
+      - name: 检查 Hotel_ips.txt 输出 🔍
         run: |
-          mkdir -p Hotel/ip/ip
           ls -la Hotel/ip/ip/ || true
           echo "--- 文件内容预览 ---"
           head -n 20 Hotel/ip/ip/Hotel_ips.txt || true
           echo "--- 总行数 ---"
           wc -l Hotel/ip/ip/Hotel_ips.txt || true
 
-      - name: Commit step 1 output
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add Hotel/ip/ip/Hotel_ips.txt 2>/dev/null || true
-          if git diff --cached --quiet; then
-            echo "没有变化，跳过提交"
-          else
-            git commit -m "chore: update Hotel_ips.txt ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
-            git pull --rebase origin main || true
-            git push origin main || true
-          fi
-
-  # ============================================================
-  # Job 2: 扫描 IP 地址
-  # 依赖 Job 1 完成
-  # ============================================================
-  scan-ip:
-    needs: update-ips
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository (拉取 Job 1 的提交)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: main
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install dependencies (Step 2)
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests
-
-      - name: Create directories
-        run: mkdir -p Hotel/ip/ip
-
-      - name: 运行 hotel_IP_Scanner.py
+      - name: 执行 IP_Scanner.py[扫描 IP] 🌎
         run: |
           if [ -f py/IP_Scanner.py ]; then
             python py/IP_Scanner.py
           else
-            echo "❌ hotel_IP_Scanner.py 不存在"
+            echo "❌ IP_Scanner.py 不存在"
             exit 1
           fi
 
-      - name: Commit and push step 2 output
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git pull origin main -X ours --no-edit || true
-          if [ -n "$(git status --porcelain Hotel/ip/*.txt 2>/dev/null)" ]; then
-            git add Hotel/ip/*.txt
-            git commit -m "扫描更新 hotel IP $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') (北京时间)"
-            git push origin main || true
-          else
-            echo "没有发现文件变化，跳过提交"
-          fi
-
-  # ============================================================
-  # Job 3: 检测 0.5 版 + 生成频道文件
-  # 依赖 Job 2 完成
-  # ============================================================
-  detect-05:
-    needs: scan-ip
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository (拉取 Job 2 的提交)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: main
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies (Step 3)
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests eventlet python-dotenv
-
-      - name: 运行 hotel_ip_detect_05.py
+      - name: 执行 hotel_ip_05.py[检测 0.5 版 + 生成频道文件] 👨‍💻
         run: |
           if [ -f py/hotel_ip_05.py ]; then
             python py/hotel_ip_05.py
@@ -232,43 +127,8 @@ jobs:
             exit 1
           fi
 
-      - name: 提交更新 (Step 3)
-        run: |
-          cd $GITHUB_WORKSPACE
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add .
-          BEIJING_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')
-          if git diff --cached --quiet; then
-            echo "没有变化，跳过提交"
-          else
-            git commit -m "更新酒店源ip(北京时间: $BEIJING_TIME)，增加频道链接可用性检查，处理UDP/RTP链接"
-            git pull --rebase origin main || true
-            git push origin main || true
-          fi
-
-  # ============================================================
-  # Job 4: 收尾 - 推送所有结果到私库 jdalan 目录
-  #        清理旧文件但保留 py/、data/、README.md
-  #        本仓库只推送 Hotel_ips.txt 到 Hotel/ip/ 目录
-  # 依赖 Job 3 完成
-  # ============================================================
-  sync-workspace-to-private:
-    needs: detect-05
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      PRIVATE_REPO: 'myysc/itiptv'
-      PRIVATE_BRANCH: 'main'
-      PRIVATE_SUBDIR: 'jdalan'
-    steps:
-      - name: Checkout repository (拉取 Job 3 的提交)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: main
-
-      - name: 推送成功结果到私库 jdalan 目录 🚀
+      # ========== 7. 推送结果到私库 jdalan 目录 ==========
+      - name: 推送结果到私库 jdalan 目录 🚀
         run: |
           set -e
           echo "开始推送到私有仓库 ${PRIVATE_REPO}/${PRIVATE_SUBDIR} (branch: ${PRIVATE_BRANCH}) ..."
@@ -281,20 +141,17 @@ jobs:
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
 
-          # 所有操作都在 jdalan 子目录下进行
           mkdir -p "${PRIVATE_SUBDIR}"
           cd "${PRIVATE_SUBDIR}"
 
-          # 第一步：清理私库 jdalan/ 下旧文件
-          # 保留：py/ 目录、data/ 目录、README.md 文件
+          # 第一步：清理旧文件，保留 py/、data/、README.md
           echo "清空私库旧目录: ${PRIVATE_SUBDIR}/ 下除 py/、data/、README.md 外的旧文件"
           find . -maxdepth 1 -type f ! -name "README.md" ! -name "*.py" -delete
           find . -mindepth 1 -maxdepth 1 -type d ! -name "py" ! -name "data" -exec rm -rf {} +
 
           # 第二步：复制工作区全部结果到私库 jdalan/
-          # 排除 .git、py、data（这三个私库自有/已保留），README.md 由私库保留不动
+          # 排除 .git、py、data、README.md（保留私库自有内容）
           SRC_WS="${{ github.workspace }}"
-
           echo "复制工作区产物（排除 .git、py、data、README.md）-> ${PRIVATE_SUBDIR}/"
           (cd "${SRC_WS}" && find . -mindepth 1 -maxdepth 1 \
               ! -name ".git" ! -name "py" ! -name "data" ! -name "README.md" \
@@ -303,7 +160,6 @@ jobs:
           echo "私库 ${PRIVATE_SUBDIR} 当前内容:"
           ls -la /tmp/push-repo/${PRIVATE_SUBDIR}
 
-          # 回到仓库根目录再 add，保证路径相对仓库根
           cd /tmp/push-repo
           git add "${PRIVATE_SUBDIR}/"
 
@@ -316,7 +172,6 @@ jobs:
 
           git commit -m "自动更新 ${PRIVATE_SUBDIR} 目录 - $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间"
 
-          # 浅克隆下 rebase 可能因历史不足失败，先补全历史
           git fetch --unshallow origin "${PRIVATE_BRANCH}" || true
 
           if ! git pull --rebase origin "${PRIVATE_BRANCH}"; then
@@ -337,13 +192,14 @@ jobs:
           cd /
           rm -rf /tmp/push-repo
 
+      # ========== 8. 本仓库只推送 Hotel_ips.txt 到 Hotel/ip/ 目录 ==========
       - name: 本仓库只推送 Hotel_ips.txt 到 Hotel/ip/ 目录
         run: |
           set -e
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # 若 Job 1 产物在 Hotel/ip/ip/Hotel_ips.txt，则同步到本仓库目标路径 Hotel/ip/Hotel_ips.txt
+          # Job 1 产物在 Hotel/ip/ip/Hotel_ips.txt，同步到本仓库目标路径 Hotel/ip/Hotel_ips.txt
           if [ -f "Hotel/ip/ip/Hotel_ips.txt" ]; then
             mkdir -p Hotel/ip
             cp "Hotel/ip/ip/Hotel_ips.txt" "Hotel/ip/Hotel_ips.txt"
@@ -362,5 +218,15 @@ jobs:
           fi
 
           git commit -m "chore: sync Hotel_ips.txt to Hotel/ip/ ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
-          git pull --rebase origin main || true
-          git push origin main || true
+
+          if ! git pull --rebase origin main; then
+            echo "错误: git pull --rebase 失败，可能有冲突，终止推送"
+            exit 1
+          fi
+
+          if ! git push origin main; then
+            echo "错误: git push 失败"
+            exit 1
+          fi
+
+          echo "Hotel_ips.txt 已成功推送到本仓库 Hotel/ip/ 目录"
