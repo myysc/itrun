@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   # ============================================================
-  # Job 0: 从私库 myysc/itiptv 复制 jdalan 目录全部文件到本仓库工作区
+  # Job 0: 从私库 myysc/itiptv 复制 jdalan/data 与 jdalan/py 到本仓库工作区
   # 后续三个 Job 依赖本 Job 的产物（通过本仓库提交传递）
   # ============================================================
   sync-private-to-workspace:
@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
           ref: main
 
-      - name: 从私库复制 jdalan 目录全部文件 📦
+      - name: 从私库复制 jdalan/data 与 jdalan/py 目录 📦
         run: |
           set -e
           echo "开始克隆私有仓库 ${PRIVATE_REPO} (branch: ${PRIVATE_BRANCH}) ..."
@@ -46,44 +46,49 @@ jobs:
           echo "私库子目录 ${PRIVATE_SUBDIR} 内容:"
           ls -la "${BASE}" || { echo "错误: 私库中不存在目录 ${PRIVATE_SUBDIR}"; exit 1; }
 
-          echo "复制目录 ${PRIVATE_SUBDIR} -> 工作区 jdalan ..."
-          mkdir -p "${{ github.workspace }}/jdalan"
-          cp -r "${BASE}/." "${{ github.workspace }}/jdalan/"
-          echo "工作区 jdalan 内容:"
-          ls -la "${{ github.workspace }}/jdalan"
+          # 复制 jdalan/data -> 工作区 data
+          if [ -d "${BASE}/data" ]; then
+            echo "复制目录 ${PRIVATE_SUBDIR}/data -> 工作区 data ..."
+            mkdir -p "${{ github.workspace }}/data"
+            cp -r "${BASE}/data/." "${{ github.workspace }}/data/"
+            echo "工作区 data 内容:"
+            ls -la "${{ github.workspace }}/data"
+          else
+            echo "警告: 私库中不存在目录 ${PRIVATE_SUBDIR}/data，跳过"
+          fi
+
+          # 复制 jdalan/py -> 工作区 py
+          if [ -d "${BASE}/py" ]; then
+            echo "复制目录 ${PRIVATE_SUBDIR}/py -> 工作区 py ..."
+            mkdir -p "${{ github.workspace }}/py"
+            cp -r "${BASE}/py/." "${{ github.workspace }}/py/"
+            echo "工作区 py 内容:"
+            ls -la "${{ github.workspace }}/py"
+          else
+            echo "警告: 私库中不存在目录 ${PRIVATE_SUBDIR}/py，跳过"
+          fi
+
+          # 复制 README.md（如私库 jdalan 下有，一并同步到工作区）
+          if [ -f "${BASE}/README.md" ]; then
+            cp "${BASE}/README.md" "${{ github.workspace }}/README.md"
+            echo "已复制 ${PRIVATE_SUBDIR}/README.md -> 工作区 README.md"
+          fi
+
+          # 确保产物目录存在
+          mkdir -p "${{ github.workspace }}/Hotel/ip/ip"
 
           rm -rf /tmp/private-repo
-          echo "私库 ${PRIVATE_SUBDIR} 全部文件已复制到工作目录 jdalan"
-
-      - name: 把 jdalan 目录布局映射到三个 Job 期望的路径
-        run: |
-          set -e
-          # 三个 Job 期望运行文件位于 py/ 下，产物位于 Hotel/ip/ip/ 下。
-          # 若私库 jdalan 目录下直接包含 py/ 与 Hotel/，则此步为幂等复制；
-          # 若私库把脚本放在 jdalan/py/ 下，此处统一搬运到工作区 py/。
-          if [ -d "${{ github.workspace }}/jdalan/py" ]; then
-            mkdir -p "${{ github.workspace }}/py"
-            cp -r "${{ github.workspace }}/jdalan/py/." "${{ github.workspace }}/py/"
-            echo "已复制 jdalan/py -> py/"
-          fi
-          if [ -d "${{ github.workspace }}/jdalan/Hotel" ]; then
-            mkdir -p "${{ github.workspace }}/Hotel"
-            cp -r "${{ github.workspace }}/jdalan/Hotel/." "${{ github.workspace }}/Hotel/"
-            echo "已复制 jdalan/Hotel -> Hotel/"
-          fi
-          mkdir -p "${{ github.workspace }}/Hotel/ip/ip"
-          echo "工作区 py 内容:"
-          ls -la "${{ github.workspace }}/py" || true
+          echo "私库 ${PRIVATE_SUBDIR} 的 data / py (及 README.md) 已复制到工作目录"
 
       - name: Commit 同步结果（供后续 Job checkout 拉取）
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add py jdalan Hotel 2>/dev/null || true
+          git add py data README.md Hotel 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "没有变化，跳过提交"
           else
-            git commit -m "chore: sync jdalan runtime files from private repo ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
+            git commit -m "chore: sync jdalan data/py runtime files from private repo ($(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S') 北京时间)"
             git pull --rebase origin main || true
             git push origin main || true
           fi
@@ -243,7 +248,8 @@ jobs:
           fi
 
   # ============================================================
-  # Job 4: 收尾 - 除 py 目录外所有成功结果同步回私库 jdalan/ 子目录
+  # Job 4: 收尾 - 推送所有结果到私库 jdalan 目录
+  #        清理旧文件但保留 py/、data/、README.md
   #        本仓库只推送 Hotel_ips.txt 到 Hotel/ip/ 目录
   # 依赖 Job 3 完成
   # ============================================================
@@ -279,30 +285,23 @@ jobs:
           mkdir -p "${PRIVATE_SUBDIR}"
           cd "${PRIVATE_SUBDIR}"
 
-          # 需要保持"完全一致"的目录/文件：先删干净再复制（保留 .py 不删）
-          # 排除 py 目录：不删除、不覆盖
-          echo "清空私库旧目录: ${PRIVATE_SUBDIR}/ 下除 .py 和 py/ 外的旧文件"
-          find . -maxdepth 1 -type f ! -name "*.py" -delete
-          find . -mindepth 1 -maxdepth 1 -type d ! -name "py" -exec rm -rf {} +
+          # 第一步：清理私库 jdalan/ 下旧文件
+          # 保留：py/ 目录、data/ 目录、README.md 文件
+          echo "清空私库旧目录: ${PRIVATE_SUBDIR}/ 下除 py/、data/、README.md 外的旧文件"
+          find . -maxdepth 1 -type f ! -name "README.md" ! -name "*.py" -delete
+          find . -mindepth 1 -maxdepth 1 -type d ! -name "py" ! -name "data" -exec rm -rf {} +
 
-          # 复制工作区 bj 结构：将工作区 py 以外的全部内容复制到私库 jdalan/
-          # 注意：工作区可能包含 .git、jdalan 自身（由 Job 0 复制）、py 等目录，
-          # 这里按需精确复制产物目录，避免把 jdalan 自身递归拷进去。
+          # 第二步：复制工作区全部结果到私库 jdalan/
+          # 排除 .git、py、data（这三个私库自有/已保留），README.md 由私库保留不动
           SRC_WS="${{ github.workspace }}"
 
-          # 复制 Hotel 目录（产物所在）
-          if [ -d "${SRC_WS}/Hotel" ]; then
-            mkdir -p "${SRC_WS}/${PRIVATE_SUBDIR}"
-            rm -rf "Hotel"
-            cp -r "${SRC_WS}/Hotel" "./Hotel"
-            echo "已复制 Hotel/ -> ${PRIVATE_SUBDIR}/Hotel"
-          fi
-
-          # 复制工作区里除 py、.git、jdalan 之外的其他顶层文件/目录（如存在）
-          echo "复制工作区其他顶层产物（排除 py、.git、jdalan）..."
+          echo "复制工作区产物（排除 .git、py、data、README.md）-> ${PRIVATE_SUBDIR}/"
           (cd "${SRC_WS}" && find . -mindepth 1 -maxdepth 1 \
-              ! -name ".git" ! -name "py" ! -name "jdalan" ! -name "Hotel" \
+              ! -name ".git" ! -name "py" ! -name "data" ! -name "README.md" \
               -exec cp -r {} "/tmp/push-repo/${PRIVATE_SUBDIR}/" \;)
+
+          echo "私库 ${PRIVATE_SUBDIR} 当前内容:"
+          ls -la /tmp/push-repo/${PRIVATE_SUBDIR}
 
           # 回到仓库根目录再 add，保证路径相对仓库根
           cd /tmp/push-repo
@@ -344,12 +343,9 @@ jobs:
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
 
-          # 仅确保 Hotel/ip/Hotel_ips.txt（本仓库目标路径）被提交
-          # 若 Job 1 产物在 Hotel/ip/ip/Hotel_ips.txt，则同步到 Hotel/ip/Hotel_ips.txt
-          if [ -f "Hotel/ip/ip/Hotel_ips.txt" ] && [ ! -f "Hotel/ip/Hotel_ips.txt" ]; then
+          # 若 Job 1 产物在 Hotel/ip/ip/Hotel_ips.txt，则同步到本仓库目标路径 Hotel/ip/Hotel_ips.txt
+          if [ -f "Hotel/ip/ip/Hotel_ips.txt" ]; then
             mkdir -p Hotel/ip
-            cp "Hotel/ip/ip/Hotel_ips.txt" "Hotel/ip/Hotel_ips.txt"
-          elif [ -f "Hotel/ip/ip/Hotel_ips.txt" ]; then
             cp "Hotel/ip/ip/Hotel_ips.txt" "Hotel/ip/Hotel_ips.txt"
           fi
 
