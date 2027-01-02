@@ -26,8 +26,8 @@ import sys
 # ============================================================
 
 SOURCE_URL = (
-    "https://raw.githubusercontent.com/myysc/itrun/main/"
-    "china-iptv/live-telecom.txt"
+    "https://it.2723212.xyz/mytv/iptv/"
+    "tv.txt"
 )
 
 OUTPUT_FILE = "live.txt"
