@@ -1,0 +1,64 @@
+name: iptv优质源
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+# 防止多个实例同时运行
+concurrency:
+  group: iptv-build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Delete workflows
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 0
+          keep_minimum_runs: 2
+
+      # 系统依赖 ffmpeg（RTMP 探测需要）+ Python 依赖 requests
+      - name: 安装依赖
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y --no-install-recommends ffmpeg
+          pip install --upgrade pip
+          pip install requests
+        shell: bash
+
+      # 精简版脚本直接输出 live.txt，无需再复制
+      - name: 抓取并验证IPTV源
+        run: python ./tools/iptv.py
+
+      # 只在文件有实际变更时才提交
+      - name: 提交更改
+        run: |
+          git config user.email "zhoujck@live.com"
+          git config user.name "zhoujck"
+          git add .
+          if git diff --cached --quiet; then
+            echo "无变更，跳过提交"
+          else
+            git commit -m "action: $(date '+%Y-%m-%d %H:%M:%S')"
+            git push
+          fi
