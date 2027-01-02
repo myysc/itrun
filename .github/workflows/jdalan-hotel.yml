@@ -46,8 +46,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests eventlet python-dotenv
 
-      # ========== 4. 从私库复制 jdalan/data 与 jdalan/py ==========
-      - name: 从私库复制 jdalan/data 与 jdalan/py 目录 📦
+      # ========== 4. 从私库复制 jdalan/data、jdalan/py 与 Hotel/logo.txt ==========
+      - name: 从私库复制 jdalan/data、jdalan/py 与 Hotel/logo.txt 📦
         run: |
           set -e
           echo "开始克隆私有仓库 ${PRIVATE_REPO} (branch: ${PRIVATE_BRANCH}) ..."
@@ -82,9 +82,19 @@ jobs:
           mkdir -p "${{ github.workspace }}/py"
           cp -r "${BASE}/py/." "${{ github.workspace }}/py/"
 
+          # 复制 jdalan/Hotel/logo.txt -> 工作区 Hotel/logo.txt
+          if [ -f "${BASE}/Hotel/logo.txt" ]; then
+            echo "复制 ${PRIVATE_SUBDIR}/Hotel/logo.txt -> 工作区 Hotel/logo.txt ..."
+            mkdir -p "${{ github.workspace }}/Hotel"
+            cp "${BASE}/Hotel/logo.txt" "${{ github.workspace }}/Hotel/logo.txt"
+          else
+            echo "私库中不存在 ${PRIVATE_SUBDIR}/Hotel/logo.txt，跳过"
+          fi
+
           rm -rf /tmp/private-repo
-          echo "私库 ${PRIVATE_SUBDIR} 的 data / py 已复制到工作目录"
+          echo "私库 ${PRIVATE_SUBDIR} 的 data / py / Hotel/logo.txt 已复制到工作目录"
           ls -la "${{ github.workspace }}/py" || true
+          ls -la "${{ github.workspace }}/Hotel/logo.txt" || true
 
       # ========== 5. 创建必要目录 ==========
       - name: 创建必要目录 🗂️
