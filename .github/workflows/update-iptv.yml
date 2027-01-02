@@ -1,10 +1,10 @@
-
 name: update-iptv
 
 on:
   schedule:
-    # 每天北京时间 11:10（UTC 03:10）
+    # 每天北京时间 11:10
     - cron: '10 3 * * *'
+
   workflow_dispatch:
 
 permissions:
@@ -30,11 +30,4 @@ jobs:
           python-version: '3.12'
 
       - name: 探测直播源并生成 live.txt
-        run: |
-          python check_iptv.py \
-            --rounds 3 \
-            --min-passes 3 \
-            --workers 16 \
-            --timeout 6 \
-            --output live.txt \
-            --push
+        run: python check_iptv.py --rounds 3 --min-passes 3 --workers 16 --timeout 6 --output live.txt --push
