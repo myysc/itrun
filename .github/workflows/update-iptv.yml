@@ -30,4 +30,10 @@ jobs:
           python-version: '3.12'
 
       - name: 探测直播源并生成 live.txt
-        run: python check_iptv.py --rounds 3 --min-passes 3 --workers 16 --timeout 6 --output live.txt --push
+        run: |
+          python check_iptv.py \
+            --rounds 3 \
+            --workers 8 \
+            --timeout 8 \
+            --output live.txt \
+            --push
