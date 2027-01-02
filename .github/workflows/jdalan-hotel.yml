@@ -144,12 +144,22 @@ jobs:
           mkdir -p "${PRIVATE_SUBDIR}"
           cd "${PRIVATE_SUBDIR}"
 
-          # 第一步：清理旧文件，保留 py/、data/、README.md
+          # 第一步：备份私库中已有的 Hotel/logo.txt（若存在）
+          LOGO_BACKUP="/tmp/hotel_logo_backup.txt"
+          rm -f "${LOGO_BACKUP}"
+          if [ -f "Hotel/logo.txt" ]; then
+            echo "发现私库中已有 Hotel/logo.txt，进行备份 ..."
+            cp "Hotel/logo.txt" "${LOGO_BACKUP}"
+          else
+            echo "私库中不存在 Hotel/logo.txt，无需备份"
+          fi
+
+          # 第二步：清理旧文件，保留 py/、data/、README.md
           echo "清空私库旧目录: ${PRIVATE_SUBDIR}/ 下除 py/、data/、README.md 外的旧文件"
           find . -maxdepth 1 -type f ! -name "README.md" ! -name "*.py" -delete
           find . -mindepth 1 -maxdepth 1 -type d ! -name "py" ! -name "data" -exec rm -rf {} +
 
-          # 第二步：只复制工作区 Hotel 目录的所有结果到私库 jdalan/
+          # 第三步：只复制工作区 Hotel 目录的所有结果到私库 jdalan/
           SRC_WS="${{ github.workspace }}"
           if [ ! -d "${SRC_WS}/Hotel" ]; then
             echo "错误: 工作区中不存在 Hotel 目录，无法推送"
@@ -160,6 +170,18 @@ jobs:
 
           echo "复制工作区 Hotel 目录 -> ${PRIVATE_SUBDIR}/Hotel"
           cp -r "${SRC_WS}/Hotel" "/tmp/push-repo/${PRIVATE_SUBDIR}/"
+
+          # 第四步：恢复私库中原有的 Hotel/logo.txt（若备份存在且工作区未提供）
+          if [ -f "${LOGO_BACKUP}" ]; then
+            if [ ! -f "Hotel/logo.txt" ]; then
+              echo "工作区未提供 Hotel/logo.txt，恢复私库原有 logo.txt ..."
+              mkdir -p Hotel
+              cp "${LOGO_BACKUP}" "Hotel/logo.txt"
+            else
+              echo "工作区已提供 Hotel/logo.txt，保留工作区版本"
+            fi
+            rm -f "${LOGO_BACKUP}"
+          fi
 
           echo "私库 ${PRIVATE_SUBDIR} 当前内容:"
           ls -la /tmp/push-repo/${PRIVATE_SUBDIR}
